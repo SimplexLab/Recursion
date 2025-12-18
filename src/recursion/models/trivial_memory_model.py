@@ -3,6 +3,8 @@ from collections import defaultdict
 import torch
 from torch import Tensor, nn
 from torch.optim import SGD
+from torchjd.aggregation import UPGrad
+from torchjd.autojac._transform import Accumulate, Aggregate, OrderedSet
 
 from recursion.dataset.repeat_after_k import make_sequence
 
@@ -14,7 +16,6 @@ class TrivialMemoryModel(nn.Module):
         hidden_size = 2 * (1 + memory_dim)
         self.fc1 = nn.Linear(1 + memory_dim, hidden_size)
         self.fc2 = nn.Linear(hidden_size, memory_dim)
-        # self.fc3 = nn.Linear(memory_dim, 1)
         self.relu = nn.ReLU()
 
     def forward(self, input: Tensor, memory: Tensor) -> tuple[Tensor, Tensor]:
@@ -25,7 +26,7 @@ class TrivialMemoryModel(nn.Module):
         return x
 
 
-input_sequence, target_sequence = make_sequence(7, 3)
+input_sequence, target_sequence = make_sequence(50000, 3)
 
 memory_dim = 8
 
@@ -34,16 +35,14 @@ head = nn.Linear(memory_dim, 1)
 memory = torch.randn(memory_dim)
 criterion = nn.BCEWithLogitsLoss()
 optimizer = SGD(model.parameters(), lr=1e-2)
+head_optimizer = SGD(head.parameters(), lr=1e-2)
 memories = []
 memories_wrt = []
-
 param_to_gradients = defaultdict(list)
 torch.set_printoptions(linewidth=200)
-update_every = 6
+update_every = 4
 
-from torchjd.aggregation import UPGradWeighting
-
-weighting = UPGradWeighting()
+aggregator = UPGrad()
 
 for i, (input, target) in enumerate(zip(input_sequence, target_sequence, strict=True)):
     memories_wrt.append(memory.detach().requires_grad_(True))
@@ -51,16 +50,14 @@ for i, (input, target) in enumerate(zip(input_sequence, target_sequence, strict=
     output = head(memory)
     loss = criterion(output, target.unsqueeze(0).to(dtype=torch.float32))
     memories.append(memory)
+    transform = Accumulate() << Aggregate(aggregator, OrderedSet(list(model.parameters())))
 
     print(f"{loss.item():.1e}")
 
     if (i + 1) % update_every == 0:
-        optimizer.zero_grad()
-
-        grad_output = torch.autograd.grad(loss, [memories[-1]])
+        grad_output = torch.autograd.grad(loss, [memories[-1]], retain_graph=True)
 
         for j in range(update_every):
-            print(j)
             grads = torch.autograd.grad(
                 memories[-j - 1],
                 list(model.parameters()) + [memories_wrt[-j - 1]],
@@ -72,32 +69,18 @@ for i, (input, target) in enumerate(zip(input_sequence, target_sequence, strict=
             for param, grad in zip(model.parameters(), grads_wrt_params, strict=True):
                 param_to_gradients[param].append(grad)
 
-        param_to_jacobian_matrix = {
-            param: torch.stack([g.flatten() for g in gradients], dim=0)
-            for param, gradients in param_to_gradients.items()
+        param_to_jacobian = {
+            param: torch.stack(gradients, dim=0) for param, gradients in param_to_gradients.items()
         }
-        jacobian_matrix = torch.cat([mat for mat in param_to_jacobian_matrix.values()], dim=1)
 
-        gramian = jacobian_matrix @ jacobian_matrix.T
-        weights = weighting(gramian)
-        # print(jacobian_matrix.shape)
-        print(gramian)
-        print(weights)
-
-        # graph = make_dot(loss, params=dict(model.named_parameters()), show_attrs=True, show_saved=True)
-        # graph.view()
-
-        # graph = make_dot(attached_memories[-1], params=dict(model.named_parameters()), show_attrs=True,
-        #                  show_saved=True)
-        # graph.view()
-
-        # loss.backward()
-
-        # print("fc1 weights: ", model.fc1.weight.grad)
-        # print("fc1 biases: ", model.fc1.bias.grad)
-        #
-        # print("fc2 weights: ", model.fc2.weight.grad)
-        # print("fc2 biases: ", model.fc2.bias.grad)
-
+        optimizer.zero_grad()
+        transform(param_to_jacobian)  # This stores the aggregated Jacobian in the .grad fields
         optimizer.step()
-        memory = memory.detach()
+
+        memories = []
+        memories_wrt = []
+        param_to_gradients = defaultdict(list)
+
+    head_optimizer.zero_grad()
+    torch.autograd.backward(loss, inputs=list(head.parameters()))
+    head_optimizer.step()
