@@ -12,16 +12,11 @@ from recursion.dataset.repeat_after_k import make_sequence
 class TrivialMemoryModel(nn.Module):
     def __init__(self, memory_dim: int):
         super().__init__()
+        self.fc1 = nn.Linear(1 + memory_dim, memory_dim)
 
-        hidden_size = 2 * (1 + memory_dim)
-        self.fc1 = nn.Linear(1 + memory_dim, hidden_size)
-        self.fc2 = nn.Linear(hidden_size, memory_dim)
-        self.relu = nn.ReLU()
-
-    def forward(self, input: Tensor, memory: Tensor) -> tuple[Tensor, Tensor]:
-        x = torch.cat([input, memory], dim=-1)
-        x = self.relu(self.fc1(x))
-        x = self.fc2(x)
+    def forward(self, x: Tensor, memory: Tensor) -> tuple[Tensor, Tensor]:
+        x = torch.cat([x, memory], dim=-1)
+        x = self.fc1(x)
 
         return x
 
