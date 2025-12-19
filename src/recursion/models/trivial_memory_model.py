@@ -2,8 +2,11 @@ from collections import defaultdict
 
 import torch
 from torch import Tensor, nn
+from torch.nn.functional import cosine_similarity
 from torch.optim import SGD
-from torchjd.aggregation import UPGrad
+from torchjd.aggregation import Weighting
+from torchjd.aggregation._aggregator_bases import GramianWeightedAggregator
+from torchjd.aggregation._weighting_bases import PSDMatrix
 from torchjd.autojac._transform import Accumulate, Aggregate, OrderedSet
 
 from recursion.dataset.repeat_after_k import make_sequence
@@ -21,9 +24,9 @@ class TrivialMemoryModel(nn.Module):
         return x
 
 
-input_sequence, target_sequence = make_sequence(50000, 3)
-
-memory_dim = 8
+k = 20
+input_sequence, target_sequence = make_sequence(1000000, k)
+memory_dim = 32
 
 model = TrivialMemoryModel(memory_dim)
 head = nn.Linear(memory_dim, 1)
@@ -37,7 +40,46 @@ param_to_gradients = defaultdict(list)
 torch.set_printoptions(linewidth=200)
 update_every = 4
 
-aggregator = UPGrad()
+
+class NormalizingWeighting(Weighting[PSDMatrix]):
+    def forward(self, gramian: PSDMatrix) -> Tensor:
+        """Computes the vector of weights from the input stat."""
+
+        square_norms = torch.diagonal(gramian)
+        norms = torch.sqrt(square_norms)
+        target_norm = norms[0]
+        ones = torch.ones_like(norms)
+        return (ones / norms) * target_norm
+
+
+aggregator = GramianWeightedAggregator(NormalizingWeighting())
+
+
+def print_gd_similarity(_, inputs: tuple[torch.Tensor, ...], aggregation: torch.Tensor) -> None:
+    """Prints the cosine similarity between the aggregation and the average gradient."""
+    matrix = inputs[0]
+    gd_output = matrix.mean(dim=0)
+    similarity = cosine_similarity(aggregation, gd_output, dim=0)
+    print(f"Cosine similarity: {similarity.item():.4f}")
+
+
+def print_gramian(_, inputs: tuple[torch.Tensor, ...], aggregation: torch.Tensor) -> None:
+    """Prints the cosine similarity between the aggregation and the average gradient."""
+    matrix = inputs[0]
+    gramian = matrix @ matrix.T
+    print(f"{gramian}")
+
+
+def print_ratio(_, inputs: tuple[torch.Tensor, ...], aggregation: torch.Tensor) -> None:
+    """Prints the cosine similarity between the aggregation and the average gradient."""
+    matrix = inputs[0]
+    gramian = matrix @ matrix.T
+    print(f"Ratio: {(gramian[0, 0] / gramian[update_every - 1, update_every - 1]).item()}")
+
+
+aggregator.register_forward_hook(print_gd_similarity)
+# aggregator.register_forward_hook(print_gramian)
+aggregator.register_forward_hook(print_ratio)
 
 for i, (input, target) in enumerate(zip(input_sequence, target_sequence, strict=True)):
     memories_wrt.append(memory.detach().requires_grad_(True))
