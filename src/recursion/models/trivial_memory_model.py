@@ -18,7 +18,7 @@ from torchjd.autojac._transform import (
 from recursion.dataset.repeat_after_k import make_sequences
 
 
-class TrivialMemoryModel(nn.Module):
+class ResidualMemoryModel(nn.Module):
     def __init__(self, memory_dim: int):
         super().__init__()
 
@@ -32,7 +32,7 @@ class TrivialMemoryModel(nn.Module):
         x = self.relu(self.fc1(x))
         x = self.fc2(x)
 
-        return x
+        return x + memory
 
 
 batch_size = 16
@@ -41,7 +41,7 @@ input_sequences, target_sequences = make_sequences(50000, k, batch_size=batch_si
 
 memory_dim = 8
 
-model = TrivialMemoryModel(memory_dim)
+model = ResidualMemoryModel(memory_dim)
 head = nn.Linear(memory_dim, 1)
 memory = torch.zeros(batch_size, memory_dim)
 criterion = nn.BCEWithLogitsLoss(reduction="none")
