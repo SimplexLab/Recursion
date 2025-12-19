@@ -4,8 +4,9 @@ import torch
 from torch import Tensor, nn
 from torch.nn.functional import cosine_similarity
 from torch.optim import SGD
-from torchjd.aggregation import Weighting
-from torchjd.aggregation._aggregator_bases import GramianWeightedAggregator
+from torchjd.aggregation import UPGrad, Weighting
+
+# from torchjd.aggregation._aggregator_bases import GramianWeightedAggregator
 from torchjd.aggregation._weighting_bases import PSDMatrix
 from torchjd.autojac._transform import Accumulate, Aggregate, OrderedSet
 
@@ -24,7 +25,7 @@ class TrivialMemoryModel(nn.Module):
         return x
 
 
-k = 20
+k = 10
 input_sequence, target_sequence = make_sequence(1000000, k)
 memory_dim = 32
 
@@ -38,13 +39,11 @@ memories = []
 memories_wrt = []
 param_to_gradients = defaultdict(list)
 torch.set_printoptions(linewidth=200)
-update_every = 4
+update_every = 11
 
 
 class NormalizingWeighting(Weighting[PSDMatrix]):
     def forward(self, gramian: PSDMatrix) -> Tensor:
-        """Computes the vector of weights from the input stat."""
-
         square_norms = torch.diagonal(gramian)
         norms = torch.sqrt(square_norms)
         target_norm = norms[0]
@@ -52,7 +51,15 @@ class NormalizingWeighting(Weighting[PSDMatrix]):
         return (ones / norms) * target_norm
 
 
-aggregator = GramianWeightedAggregator(NormalizingWeighting())
+class AllLast(Weighting[PSDMatrix]):
+    def forward(self, gramian: PSDMatrix) -> Tensor:
+        weights = torch.zeros_like(gramian[0])
+        weights[-1] = 1.0
+        return weights
+
+
+# aggregator = GramianWeightedAggregator(AllLast())
+aggregator = UPGrad()
 
 
 def print_gd_similarity(_, inputs: tuple[torch.Tensor, ...], aggregation: torch.Tensor) -> None:
