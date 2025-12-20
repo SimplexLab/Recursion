@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn.functional import cosine_similarity
 from torch.optim import SGD
-from torchjd.aggregation import Mean
+from torchjd.aggregation import UPGrad
 from torchjd.autojac._transform import (
     Accumulate,
     Aggregate,
@@ -36,24 +36,24 @@ class ResidualMemoryModel(nn.Module):
 
 
 batch_size = 16
-k = 20
+k = 2
 input_sequences, target_sequences = make_sequences(50000, k, batch_size=batch_size)
 
-memory_dim = 21
+memory_dim = 8
 
 model = ResidualMemoryModel(memory_dim)
 head = nn.Linear(memory_dim, 1)
 memory = torch.zeros(batch_size, memory_dim)
 criterion = nn.BCEWithLogitsLoss(reduction="none")
-optimizer = SGD(model.parameters(), lr=1e-60)
-head_optimizer = SGD(head.parameters(), lr=1e-60)
+optimizer = SGD(model.parameters(), lr=5e-03)
+head_optimizer = SGD(head.parameters(), lr=5e-03)
 memories = []
 memories_wrt = []
 param_to_jacobians = defaultdict(list)
 torch.set_printoptions(linewidth=200)
-update_every = 21
+update_every = 3
 
-aggregator = Mean()
+aggregator = UPGrad()
 
 
 def hook(_, args: tuple[Tensor], __) -> None:
