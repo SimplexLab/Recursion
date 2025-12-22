@@ -2,7 +2,7 @@
 data/
 checkpoints/
 wandb/
-uv.lock/
+uv.lock
 .vscode/settings.json
 
 # Byte-compiled / optimized / DLL files
