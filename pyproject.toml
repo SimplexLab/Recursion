@@ -26,4 +26,5 @@ dependencies = [
 	"numba",
 	"triton",
 	"pre-commit",
+	"torchjd>=0.8.0",
 ]
