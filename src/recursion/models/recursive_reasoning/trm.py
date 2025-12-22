@@ -26,6 +26,8 @@ IGNORE_LABEL_ID = -100
 class TinyRecursiveReasoningModel_ACTV1InnerCarry:
     z_H: torch.Tensor
     z_L: torch.Tensor
+    memories_wrt: list[torch.Tensor]
+    memories: list[torch.Tensor]
 
 
 @dataclass
@@ -254,21 +256,32 @@ class TinyRecursiveReasoningModel_ACTV1_Inner(nn.Module):
                 self.config.seq_len + self.puzzle_emb_len,
                 self.config.hidden_size,
                 dtype=self.forward_dtype,
-            ),
+            ).requires_grad_(True),
             z_L=torch.empty(
                 batch_size,
                 self.config.seq_len + self.puzzle_emb_len,
                 self.config.hidden_size,
                 dtype=self.forward_dtype,
             ),
+            memories_wrt=[],
+            memories=[],
         )
 
     def reset_carry(
         self, reset_flag: torch.Tensor, carry: TinyRecursiveReasoningModel_ACTV1InnerCarry
     ):
+        if torch.any(reset_flag):
+            memories_wrt = []
+            memories = []
+        else:
+            memories_wrt = carry.memories_wrt
+            memories = carry.memories
+
         return TinyRecursiveReasoningModel_ACTV1InnerCarry(
             z_H=torch.where(reset_flag.view(-1, 1, 1), self.H_init, carry.z_H),
             z_L=torch.where(reset_flag.view(-1, 1, 1), self.L_init, carry.z_L),
+            memories_wrt=memories_wrt,
+            memories=memories,
         )
 
     def forward(
@@ -289,8 +302,12 @@ class TinyRecursiveReasoningModel_ACTV1_Inner(nn.Module):
         z_H = self.L_level(z_L, z_H + input_embeddings, **seq_info)
 
         # LM Outputs
+        next_z_H = z_H.detach().requires_grad_(True)
         new_carry = TinyRecursiveReasoningModel_ACTV1InnerCarry(
-            z_H=z_H.detach(), z_L=z_L.detach()
+            z_H=next_z_H,
+            z_L=z_L.detach(),  # TODO: osef
+            memories_wrt=carry.memories_wrt + [carry.z_H],
+            memories=carry.memories + [z_H],
         )  # New carry no grad
         output = self.lm_head(z_H)[:, self.puzzle_emb_len :]
         q_logits = self.q_head(z_H[:, 0]).to(
@@ -348,45 +365,10 @@ class TinyRecursiveReasoningModel_ACTV1(nn.Module):
             "q_continue_logits": q_continue_logits,
         }
 
-        with torch.no_grad():
-            # Step
-            new_steps = new_steps + 1
-            is_last_step = new_steps >= self.config.halt_max_steps
-
-            halted = is_last_step
-
-            # if training, and ACT is enabled
-            if self.training and (self.config.halt_max_steps > 1):
-
-                # Halt signal
-                # NOTE: During evaluation, always use max steps, this is to guarantee the same halting steps inside a batch for batching purposes
-
-                if self.config.no_ACT_continue:
-                    halted = halted | (q_halt_logits > 0)
-                else:
-                    halted = halted | (q_halt_logits > q_continue_logits)
-
-                # Exploration
-                min_halt_steps = (
-                    torch.rand_like(q_halt_logits) < self.config.halt_exploration_prob
-                ) * torch.randint_like(new_steps, low=2, high=self.config.halt_max_steps + 1)
-                halted = halted & (new_steps >= min_halt_steps)
-
-                if not self.config.no_ACT_continue:
-                    # Compute target Q
-                    # NOTE: No replay buffer and target networks for computing target Q-value.
-                    # As batch_size is large, there're many parallel envs.
-                    # Similar concept as PQN https://arxiv.org/abs/2407.04811
-                    _, _, (next_q_halt_logits, next_q_continue_logits), _, _ = self.inner(
-                        new_inner_carry, new_current_data
-                    )
-                    outputs["target_q_continue"] = torch.sigmoid(
-                        torch.where(
-                            is_last_step,
-                            next_q_halt_logits,
-                            torch.maximum(next_q_halt_logits, next_q_continue_logits),
-                        )
-                    )
+        # Step
+        new_steps = new_steps + 1
+        is_last_step = new_steps >= self.config.halt_max_steps
+        halted = is_last_step
 
         return (
             TinyRecursiveReasoningModel_ACTV1Carry(

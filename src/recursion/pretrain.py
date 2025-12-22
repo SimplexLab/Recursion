@@ -2,6 +2,7 @@ import copy
 import math
 import os
 import shutil
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence
 
@@ -16,6 +17,8 @@ from adam_atan2_pytorch import AdamAtan2
 from omegaconf import DictConfig
 from torch import nn
 from torch.utils.data import DataLoader
+from torchjd.aggregation import UPGrad
+from torchjd.autojac._transform import Accumulate, Aggregate, OrderedSet
 
 import wandb
 from recursion.models.ema import EMAHelper
@@ -317,6 +320,9 @@ def create_evaluators(config: PretrainConfig, eval_metadata: PuzzleDatasetMetada
     return evaluators
 
 
+UPDATE_EVERY = 2
+
+
 def train_batch(
     config: PretrainConfig,
     train_state: TrainState,
@@ -342,7 +348,41 @@ def train_batch(
         carry=train_state.carry, batch=batch, return_keys=[]
     )
 
-    ((1 / global_batch_size) * loss).backward()
+    current_step = train_state.carry.steps[0].item()  # Something between 0 and 15
+    if (current_step + 1) % UPDATE_EVERY:
+        memories = train_state.carry.inner_carry.memories
+        memories_wrt = train_state.carry.inner_carry.memories_wrt
+        rec_model = train_state.model.model.inner.L_level
+
+        grad_output = torch.autograd.grad(
+            (1 / global_batch_size) * loss, [memories[-1]], retain_graph=True
+        )
+        param_to_gradients = defaultdict(list)
+
+        for j in range(UPDATE_EVERY):
+            grads = torch.autograd.grad(
+                memories[-j - 1],
+                list(rec_model.parameters()) + [memories_wrt[-j - 1]],
+                grad_outputs=grad_output,
+            )
+            grads_wrt_params = grads[:-1]
+            grad_output = grads[-1]
+
+            for param, grad in zip(rec_model.parameters(), grads_wrt_params, strict=True):
+                param_to_gradients[param].append(grad)
+
+        param_to_jacobian = {
+            param: torch.stack(gradients, dim=0) for param, gradients in param_to_gradients.items()
+        }
+        aggregator = UPGrad()
+        transform = Accumulate() << Aggregate(aggregator, OrderedSet(list(rec_model.parameters())))
+        transform(param_to_jacobian)  # This stores the aggregated Jacobian in the .grad fields
+
+        # Reset memories
+        train_state.carry.inner_carry.memories_wrt = []
+        train_state.carry.inner_carry.memories = []
+
+    # ((1 / global_batch_size) * loss).backward()
 
     # Allreduce
     if world_size > 1:
